@@ -26,20 +26,39 @@ def _norm(s: str) -> str:
     return s
 
 
-def extract_answer(text: str) -> str | None:
-    """Final answer of a completion: the last \boxed{...}, else the last number after any
+def _last_boxed(text: str) -> str | None:
+    """Return contents of the last balanced \\boxed{...}, supporting nested braces."""
+    found = None
+    for m in re.finditer(r"\\boxed\{", text):
+        depth = 1
+        start = m.end()
+        for k in range(start, len(text)):
+            if text[k] == "{":
+                depth += 1
+            elif text[k] == "}":
+                depth -= 1
+                if depth == 0:
+                    found = text[start:k]
+                    break
+    return found
+
+
+def extract_answer(text: str, *, in_think: bool = False) -> str | None:
+    """Final answer of a completion: the last \\boxed{...}, else the last number after any
     </think>, else None. Text inside an unfinished think block gives None."""
-    if "<think>" in text and "</think>" not in text:
+    if in_think and "</think>" not in text:
         return None
     text = text.split("</think>")[-1]
-    boxed = re.findall(r"\boxed\{([^{}]*)\}", text)
-    if boxed:
-        nums = _NUM.findall(boxed[-1])
-        return _norm(nums[-1]) if nums else _norm(boxed[-1])
+    if "<think>" in text:
+        return None
+    boxed = _last_boxed(text)
+    if boxed is not None:
+        nums = _NUM.findall(boxed)
+        return _norm(nums[-1]) if nums else _norm(boxed)
     nums = _NUM.findall(text)
     return _norm(nums[-1]) if nums else None
 
 
-def is_correct(text: str, gold: str) -> bool:
-    ans = extract_answer(text)
+def is_correct(text: str, gold: str, *, in_think: bool = False) -> bool:
+    ans = extract_answer(text, in_think=in_think)
     return ans is not None and ans == _norm(gold)

@@ -48,6 +48,12 @@ class ByteTok:
         return bytes(t % 256 for t in toks).decode(errors="replace")
 
 
+def _prompt_in_think(prompt: str, question: str) -> bool:
+    idx = prompt.rfind(question)
+    tail = prompt[idx + len(question):] if idx >= 0 else prompt
+    return "<think>" in tail and "</think>" not in tail.split("<think>")[-1]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=MODEL, help="HF id or local path (an edited model)")
@@ -72,15 +78,19 @@ def main(argv=None):
     records = []
     for i in range(0, len(jobs), a.batch):
         chunk = jobs[i:i + a.batch]
-        outs = generate(model, tok, [chat_prompt(tok, r["question"]) for r, _ in chunk],
+        prompts = [chat_prompt(tok, r["question"]) for r, _ in chunk]
+        outs = generate(model, tok, prompts,
                         max_new_tokens=a.max_new_tokens, temperature=a.temperature,
                         seed=a.seed + i)
-        for (r, s), c in zip(chunk, outs, strict=True):
+        for (r, s), prompt, c in zip(chunk, prompts, outs, strict=True):
+            in_think = _prompt_in_think(prompt, r["question"])
             records.append(dict(
-                id=r["id"], sample=s, gold=r["gold"], answer=gsm8k.extract_answer(c.text),
+                id=r["id"], sample=s, gold=r["gold"],
+                answer=gsm8k.extract_answer(c.text, in_think=in_think),
                 # A completion cut off at the token limit counts as wrong, whatever it last said.
-                correct=c.finished and gsm8k.is_correct(c.text, r["gold"]), tokens=c.num_tokens,
-                hit_limit=c.hit_limit, repeat_frac=round(c.repeat_frac, 4), text=c.text))
+                correct=c.finished and gsm8k.is_correct(c.text, r["gold"], in_think=in_think),
+                tokens=c.num_tokens, hit_limit=c.hit_limit, repeat_frac=round(c.repeat_frac, 4),
+                text=c.text))
     k = len(records)
     summary = dict(
         model="tiny-random" if a.tiny else a.model, n_problems=len(rows), samples=a.samples,

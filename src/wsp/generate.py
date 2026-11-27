@@ -13,7 +13,7 @@ from .loops import hit_limit, repeated_ngram_fraction
 # is a different rule, so it is off by default and the difference is noted in the README.
 DECODING = dict(temperature=0.6, top_p=0.95, top_k=20, max_new_tokens=32_768)
 
-PROMPT = "{question}\nPlease reason step by step, and put your final answer within \boxed{{}}."
+PROMPT = "{question}\nPlease reason step by step, and put your final answer within \\boxed{{}}."
 
 
 @dataclass

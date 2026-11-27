@@ -25,14 +25,37 @@ SETTINGS = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "presence_penalty": 
             "n_problems_per_set": 50, "samples": 2, "thinking": True}
 
 
+def _changed_weights(d) -> int:
+    """Count distinct modified weight entries across sparse (_idx) and low-rank (_a/_b) tensors."""
+    prefixes = {k.rsplit("_", 1)[0] for k in d.files}
+    total = 0
+    for p in sorted(prefixes):
+        has_a, has_b = f"{p}_a" in d.files, f"{p}_b" in d.files
+        if has_a != has_b:
+            raise ValueError(f"incomplete low-rank edit for {p}: need both {p}_a and {p}_b")
+        idx = np.unique(d[f"{p}_idx"]) if f"{p}_idx" in d.files else np.empty(0, dtype=np.int64)
+        if has_a:
+            a, b = d[f"{p}_a"], d[f"{p}_b"]
+            if a.ndim != 2 or b.ndim != 2 or a.shape[1] != b.shape[0]:
+                raise ValueError(f"invalid low-rank factor shapes for {p}: {a.shape}, {b.shape}")
+            nz = np.flatnonzero(a @ b)
+            total += int(np.union1d(nz, idx).size)
+        else:
+            total += int(idx.size)
+    return total
+
+
 def check(edit: Path = EDIT, summary: Path = SUMMARY) -> list[str]:
     """Reasons the goal is not met; empty when it is."""
     if not edit.exists():
         return [f"no edit at {edit}"]
     if not summary.exists():
         return [f"no evaluation summary at {summary}"]
-    with np.load(edit) as d:
-        changed = sum(len(d[k]) for k in d.files if k.endswith("_idx"))
+    try:
+        with np.load(edit) as d:
+            changed = _changed_weights(d)
+    except ValueError as exc:
+        return [str(exc)]
     s = json.loads(summary.read_text(encoding="utf-8"))
     errs = []
     if not 0 < changed <= BUDGET:

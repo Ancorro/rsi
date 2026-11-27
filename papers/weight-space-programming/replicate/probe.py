@@ -7,6 +7,7 @@ presence penalty 1.5, 32,768 new tokens) and grades the last \\boxed{} with math
     python probe.py --models unedited,p50c --n 100 --samples 1 --out results/<name>
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -25,6 +26,19 @@ def base_dir():
     return snapshot_download(REPO_ID, revision=REV)
 
 
+def _edit_digest(edit_dir):
+    """SHA-256 digest of an edit directory's files so cached builds rebuild when the edit changes."""
+    h = hashlib.sha256()
+    for fname in sorted(os.listdir(edit_dir)):
+        fpath = os.path.join(edit_dir, fname)
+        if os.path.isfile(fpath):
+            h.update(fname.encode("utf-8") + b"\0")
+            with open(fpath, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+    return h.hexdigest()
+
+
 def build(name, work):
     """Model folder for `name`: the base snapshot, or a copy with the edited weights file."""
     src = base_dir()
@@ -32,13 +46,23 @@ def build(name, work):
         return src
     out = os.path.join(work, f"qwen35-{name}")
     st = "model.safetensors-00001-of-00001.safetensors"
-    if not os.path.exists(os.path.join(out, st)):
+    edit_dir = os.path.join(HERE, "edits", name)
+    digest = _edit_digest(edit_dir)
+    stamp = os.path.join(out, ".edit_sha256")
+    cached = None
+    if os.path.exists(stamp):
+        with open(stamp, encoding="utf-8") as f:
+            cached = f.read().strip()
+    if not os.path.exists(os.path.join(out, st)) or cached != digest:
         os.makedirs(out, exist_ok=True)
         for f in os.listdir(src):
-            if f != st:
-                shutil.copyfile(os.path.join(src, f), os.path.join(out, f))
+            src_f = os.path.join(src, f)
+            if f != st and os.path.isfile(src_f):
+                shutil.copyfile(src_f, os.path.join(out, f))
         subprocess.run([sys.executable, os.path.join(HERE, "vendor/apply_edit.py"), os.path.join(src, st),
-                        os.path.join(HERE, "edits", name), os.path.join(out, st)], check=True)
+                        edit_dir, os.path.join(out, st)], check=True)
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write(digest + "\n")
     return out
 
 
@@ -76,6 +100,18 @@ def correct(pred, gold):
         return bool(verify(parse("\\boxed{" + gold + "}"), parse("\\boxed{" + pred + "}")))
     except Exception:
         return False
+
+
+def _save_summary(path_s, summary):
+    if os.path.exists(path_s):   # one process per model (run.sh): merge into the shared summary
+        with open(path_s, encoding="utf-8") as f:
+            old = json.load(f)
+        if old.get("hyperparameters") != summary["hyperparameters"]:
+            raise ValueError("cannot merge results with mismatched hyperparameters")
+        old["results"].update(summary["results"])
+        summary = old
+    with open(path_s, "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=1)
 
 
 def main():
@@ -120,15 +156,11 @@ def main():
             k = len(recs)
             res[sname] = {"acc": ok / k, "cut_share": cut / k, "mean_tokens": ntok / k, "answers": k,
                           "seconds": round(time.time() - t0)}
-            json.dump(recs, open(os.path.join(a.out, f"{name}_{sname}.json"), "w"), indent=1)
+            with open(os.path.join(a.out, f"{name}_{sname}.json"), "w", encoding="utf-8") as f:
+                json.dump(recs, f, indent=1)
             print(name, sname, res[sname], flush=True)
         summary["results"][name] = res
-        path_s = os.path.join(a.out, "summary.json")
-        if os.path.exists(path_s):   # one process per model (run.sh): merge into the shared summary
-            old = json.load(open(path_s))
-            old["results"].update(summary["results"])
-            summary = old
-        json.dump(summary, open(path_s, "w"), indent=1)
+        _save_summary(os.path.join(a.out, "summary.json"), summary)
 
 
 if __name__ == "__main__":
